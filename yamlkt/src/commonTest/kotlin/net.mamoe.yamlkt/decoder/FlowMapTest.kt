@@ -171,8 +171,8 @@ internal class FlowMapTest {
     @Test
     fun complexMap() {
         assertEquals(
-            mapOf(listOf(mapOf("inner_key" to "inner_value")) to "outside_value"),
-            Yaml.decodeFromString<Map<List<Map<String, String>>, String>>("{? [{'inner_key': 'inner_value'}]: 'outside_value'}")
+            mapOf(listOf(mapOf("inner_key" to "inner::value")) to "outside_value"),
+            Yaml.decodeFromString<Map<List<Map<String, String>>, String>>("{? [{'inner_key': inner::value}]: 'outside_value'}")
         )
     }
 }

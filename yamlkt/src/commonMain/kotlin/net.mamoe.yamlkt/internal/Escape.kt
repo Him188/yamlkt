@@ -6,6 +6,9 @@ package net.mamoe.yamlkt.internal
 import net.mamoe.yamlkt.YamlBuilder
 import net.mamoe.yamlkt.YamlBuilder.CharSerialization
 import net.mamoe.yamlkt.YamlBuilder.StringSerialization.*
+import kotlin.contracts.ExperimentalContracts
+import kotlin.contracts.InvocationKind
+import kotlin.contracts.contract
 import kotlin.jvm.JvmMultifileClass
 import kotlin.jvm.JvmName
 import kotlin.jvm.JvmStatic
@@ -153,15 +156,19 @@ internal fun TokenStream.readUnquotedString(stopOnComma: Boolean, begin: Char): 
     whileNotEOFWithBegin(begin) { char ->
 
         if (char.isLineSeparator()) {
-            currentIndent = 0
+            // There is no need to set `currentIndent=0` here, as this is the responsibility of the external TokenStream.
             append(source, startCur, cur - 2)
             escapedOnce = true
             if (!runNewLineSkippingAndEscapingForUnquoted(startingIndent)) {
+                cur-- // roll back `cur` before line break for external processor
                 return takeStringBufTrimEnd()
             }
             startCur = cur
         } else when (char) {
             ':' -> {
+                if (!source[cur].isWhitespace()) {
+                    return@whileNotEOFWithBegin
+                }
                 reuseToken(Token.COLON)
                 return doEnd()
             }
@@ -597,6 +604,21 @@ internal inline fun <R> TokenStream.useNext(block: (ch: Char) -> R?): R? {
 internal inline fun <R> TokenStream.peekNext(block: (ch: Char) -> R?): R? {
     if (endOfInput) return null
     return source[cur + 1].let(block)
+}
+@OptIn(ExperimentalContracts::class)
+internal inline fun TokenStream.validateStrBuffLength(maxLength: Int = 1024, crossinline errorMessage: (String) -> String) {
+    contract {
+        callsInPlace(errorMessage, InvocationKind.AT_MOST_ONCE)
+    }
+    val buf = this.strBuff ?: return
+    /* NOTE:
+     * Using String.length to enforce the constraint "must not span more than 1024 Unicode characters" is technically inaccurate in Kotlin.
+     * This is because Kotlin's Char type exclusively represents a 16-bit Unicode character,
+     * whereas a single Unicode character (such as a basic emoji) may require more than 16 bits for representation.
+     * */
+    if (buf.length > maxLength) {
+        throw contextualDecodingException(errorMessage.invoke(buf))
+    }
 }
 
 internal fun Char.isHexDigit(): Boolean = this in '0'..'9' || this in 'a'..'f' || this in 'A'..'F'
