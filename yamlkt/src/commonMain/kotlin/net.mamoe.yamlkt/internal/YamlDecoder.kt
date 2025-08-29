@@ -38,10 +38,6 @@ internal class YamlDecoder(
     private fun nextString(stopOnComma: Boolean): Any? {
         val token = tokenStream.nextToken(stopOnComma) ?: return null
         return when (token) {
-            Token.MULTILINE_LIST_FLAG -> {
-                "-" + nextString(stopOnComma)
-            }
-
             Token.STRING_NULL -> {
                 return token
             }
@@ -415,7 +411,7 @@ internal class YamlDecoder(
             return true
         }
 
-        private fun validateNextKeyValueDelimiter(descriptor: SerialDescriptor, current: Token? = tokenStream.nextToken()) {
+        private fun validateNextKeyValueDelimiter(descriptor: SerialDescriptor, current: Token?) {
             current ?: return
             if (current != Token.COLON) {
                 throw tokenStream.contextualDecodingException(
@@ -452,17 +448,12 @@ internal class YamlDecoder(
                     tokenStream.validateStrBuffLength { "The key $it is too long" }
                     hasInvalidOrReducedIndent() || return READ_DONE
 
-                    validateNextKeyValueDelimiter(descriptor)
+                    validateNextKeyValueDelimiter(descriptor, tokenStream.nextToken())
                     tokenStream.reuseToken(tokenStream.strBuff!!)
                     return index++
                 }
                 Token.EXPLICIT_MAPPING_KEY -> {
                     val explicitSymbolIndex = tokenStream.cur
-
-                    val char = tokenStream.source[explicitSymbolIndex]
-                    if (!char.isWhitespace()) {
-                        throw tokenStream.contextualDecodingException("Expected whitespace after '?' but found $char")
-                    }
 
                     return complexKeyImpl(descriptor, explicitSymbolIndex)
                 }
@@ -673,7 +664,7 @@ internal class YamlDecoder(
                     Token.MAP_BEGIN -> innerMapCount++
                     Token.MAP_END -> innerMapCount--
                     Token.COLON -> {
-                        if (innerMapCount == 0 && tokenStream.source[tokenStream.cur].isWhitespace()) return
+                        if (innerMapCount == 0) return
                     }
                     else -> {}
                 }
@@ -842,7 +833,6 @@ internal class YamlDecoder(
 
                     Token.MULTILINE_LIST_FLAG,
                     -> {
-//                        handlePossibleNegativeValues(current)
                         return index++
                     }
 
@@ -859,7 +849,6 @@ internal class YamlDecoder(
 
                 Token.MULTILINE_LIST_FLAG,
                 -> {
-//                    handlePossibleNegativeValues(current)
                     return index++
                 }
 
@@ -868,24 +857,6 @@ internal class YamlDecoder(
             }
             return index++
         }
-
-//        private fun handlePossibleNegativeValues(current: Token) {
-////            if (tokenStream.isNextWhitespace()) { // will work in `nextToken()`
-////                tokenStream.reuseToken(tokenStream.readUnquotedString(true, '-'))
-////                return
-////            }
-//
-//            when (val next = tokenStream.nextToken() ?: throw contextualDecodingException("Unexpected end of text")) {
-//                Token.STRING -> {
-//                    tokenStream.reuseToken(next)
-//                    tokenStream.strBuff = "-" + tokenStream.strBuff
-//                }
-//
-//                else -> {
-//                    tokenStream.reuseToken(current)
-//                }
-//            }
-//        }
     }
 
     /**
