@@ -1,6 +1,7 @@
 package net.mamoe.yamlkt.encoder
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.decodeFromString
 import net.mamoe.yamlkt.Yaml
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -48,5 +49,15 @@ internal class BlockMapTest {
     @Test
     fun testEmptyClass() {
         assertEquals("{}", allBlock.encodeToString(Empty()).trim())
+    }
+
+    @Test
+    fun testComplexKey() {
+        val origin = mapOf(listOf(1,2) to "abc")
+        val out = allBlock.encodeToString(origin)
+        val new = allBlock.decodeFromString<Map<List<Int>, String>>(out)
+        val newFlow = allBlock.decodeFromString<Map<List<Int>, String>>(allFlow.encodeToString(origin))
+        assertEquals(origin, new)
+        assertEquals(origin, newFlow)
     }
 }

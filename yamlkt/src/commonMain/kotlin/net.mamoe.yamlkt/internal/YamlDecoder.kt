@@ -16,6 +16,8 @@ import net.mamoe.yamlkt.YamlConfigurationInternal
 import net.mamoe.yamlkt.YamlDynamicSerializer
 import net.mamoe.yamlkt.YamlElement
 import net.mamoe.yamlkt.YamlNullableDynamicSerializer
+import kotlin.contracts.InvocationKind
+import kotlin.contracts.contract
 import kotlin.jvm.JvmField
 import kotlin.jvm.JvmMultifileClass
 import kotlin.jvm.JvmName
@@ -36,10 +38,6 @@ internal class YamlDecoder(
     private fun nextString(stopOnComma: Boolean): Any? {
         val token = tokenStream.nextToken(stopOnComma) ?: return null
         return when (token) {
-            Token.MULTILINE_LIST_FLAG -> {
-                "-" + nextString(stopOnComma)
-            }
-
             Token.STRING_NULL -> {
                 return token
             }
@@ -98,7 +96,30 @@ internal class YamlDecoder(
         @JvmField
         internal var dontWrapNextStructure: Boolean = false
 
+        /**
+         * If the target [Token] is one of [Token.COLON], [Token.COMMA], [Token.MULTILINE_LIST_FLAG], or [Token.EXPLICIT_MAPPING_KEY],
+         * please call [ifLatestFailedAs] when [Token.STRING] is returned.
+         *
+         * @see ifLatestFailedAs
+         * */
         fun TokenStream.nextToken(): Token? = nextToken(stopOnComma)
+
+        /**
+         * When the stream's [TokenStream.isLatestFailedAsToken] flag is set, calls the [block] content.
+         *
+         * Before calling [block], [TokenStream.strBuff] will be proactively set to `null`.
+         * */
+        inline fun TokenStream.ifLatestFailedAs(token: Token, block: (nextAfterToken: Char) -> Unit) {
+            contract {
+                callsInPlace(block, InvocationKind.AT_MOST_ONCE)
+            }
+            val temp = strBuff ?: return
+            if (isLatestFailedAsToken && temp[0] == token.value) {
+                strBuff = null
+                block(temp[1])
+            }
+        }
+
         protected abstract val stopOnComma: Boolean
 
         final override val serializersModule: SerializersModule
@@ -345,6 +366,7 @@ internal class YamlDecoder(
         baseIndent: Int
     ) : IndentedDecoder(baseIndent, "Yaml Block Map") {
         override val stopOnComma: Boolean get() = false
+        private var isLatestKeyExplicit = false
         private var index = 0
         override val kind: Kind
             get() = Kind.BLOCK_MAP
@@ -352,55 +374,155 @@ internal class YamlDecoder(
         @Suppress("DuplicatedCode")
         override fun decodeNotNullMark(): Boolean {
             val indent = tokenStream.currentIndent
+            if (index.isOdd()) {
+                if (!isLatestKeyExplicit) {
+                    return tokenStream.leadingSpace == 0
+                }
+
+                val sour = tokenStream.source
+                for(index in tokenStream.cur /* after EXPLICIT_MAPPING_KEY */ until (tokenStream.ignoreIndex!! - 1 /* COLON */ )) {
+                    if (!sour[index].isWhitespace()) {
+                        return true
+                    }
+                }
+                return false
+            }
             return when (val token = tokenStream.nextToken()) {
                 END_OF_FILE -> false
                 Token.STRING_NULL -> false
                 else -> {
-                    tokenStream.reuseToken(token)
-                    tokenStream.currentIndent > indent
+                    if (token == Token.STRING) tokenStream.reuseToken(tokenStream.strBuff!!)
+                    else tokenStream.reuseToken(token)
+
+                    !tokenStream.newLined || /* tokenStream.newLined && */ tokenStream.currentIndent > indent
                 }
             }
         }
 
+        private fun hasInvalidOrReducedIndent(): Boolean {
+            if (tokenStream.currentIndent < baseIndent) {
+                Debugging.logCustom { "BlockMapDecoder exit: crt=${tokenStream.currentIndent}, base=$baseIndent" }
+                tokenStream.reuseToken(tokenStream.strBuff!!)
+                return false
+            }
+            if (!checkIndent(tokenStream.currentIndent)) {
+                return false
+            }
+            return true
+        }
+
+        private fun validateNextKeyValueDelimiter(descriptor: SerialDescriptor, current: Token?) {
+            current ?: return
+            if (current != Token.COLON) {
+                throw tokenStream.contextualDecodingException(
+                    "There must be a COLON between map key and value but found " +
+                            "$current${if (current == Token.STRING) "('${tokenStream.strBuff}')" else ""}" +
+                            " for '${descriptor.serialName}'")
+            }
+
+            if (tokenStream.endOfInput) {
+                return
+            }
+        }
+
+        private fun TokenStream.handleFailedToken(descriptor: SerialDescriptor) {
+            tokenStream.ifLatestFailedAs(Token.COLON) {
+                throw tokenStream.contextualDecodingException("Expected whitespace after COLON but found $it for '${descriptor.serialName}'")
+            }
+            tokenStream.ifLatestFailedAs(Token.EXPLICIT_MAPPING_KEY) {
+                throw tokenStream.contextualDecodingException("Expected whitespace after '?' but found $it")
+            }
+
+        }
+
         override fun decodeElementIndex(descriptor: SerialDescriptor): Int {
+            isLatestKeyExplicit = false
             if (index.isOdd()) {
                 return index++
             }
-
             when (val token = tokenStream.nextToken()) {
                 END_OF_FILE -> return READ_DONE // in block map it's ok
-
                 Token.STRING -> {
-                    if (tokenStream.currentIndent < baseIndent) {
-                        Debugging.logCustom { "BlockMapDecoder exit: crt=${tokenStream.currentIndent}, base=$baseIndent" }
-                        tokenStream.reuseToken(tokenStream.strBuff!!)
-                        return READ_DONE
-                    }
+                    tokenStream.handleFailedToken(descriptor)
 
-                    if (!checkIndent(tokenStream.currentIndent)) {
-                        return READ_DONE
-                    }
-                    val current = tokenStream.nextToken()
-                    if (current != Token.COLON) {
-                        throw tokenStream.contextualDecodingException("There must be a COLON between map key and value but found $current for '${descriptor.serialName}'")
-                    } else if (!tokenStream.endOfInput) {
-                        val char = tokenStream.source[tokenStream.cur]
-                        if (!char.isWhitespace()) {
-                            throw tokenStream.contextualDecodingException("Expected whitespace after COLON but found $char for '${descriptor.serialName}'")
-                        }
-                    }
+                    tokenStream.validateStrBuffLength { "The key $it is too long" }
+                    hasInvalidOrReducedIndent() || return READ_DONE
+
+                    validateNextKeyValueDelimiter(descriptor, tokenStream.nextToken())
                     tokenStream.reuseToken(tokenStream.strBuff!!)
                     return index++
                 }
-                // nested
-                // Token.LIST_BEGIN, Token.MULTILINE_LIST_FLAG,
+                Token.EXPLICIT_MAPPING_KEY -> {
+                    val explicitSymbolIndex = tokenStream.cur
+
+                    return complexKeyImpl(descriptor, explicitSymbolIndex)
+                }
+                Token.COLON -> { //key is null
+                    validateNextKeyValueDelimiter(descriptor, token)
+                    tokenStream.reuseToken(Token.STRING_NULL)
+                    return index++
+                }
                 else -> { // even if the token is illegal, it's parent decoders' responsibility to throw the exception
                     tokenStream.reuseToken(token)
                     return READ_DONE
                 }
             }
         }
+
+        private fun complexKeyImpl(descriptor: SerialDescriptor,explicitSymbolIndex: Int): Int {
+            // The loop should guarantee that upon exit,reuseTokenStack must be empty. Otherwise, it should exhaust reuseTokenStack.
+            var flag = false
+            while (true) {
+                val nextToken = tokenStream.nextToken()
+                if (tokenStream.currentIndent < baseIndent && tokenStream.currentIndent != 0) {
+                    throw tokenStream.contextualDecodingException(
+                        "Missing colon with correct indentation (expected: $baseIndent, actual: ${tokenStream.currentIndent})"
+                    )
+                }
+
+                when (nextToken) {
+                    // Should we automatically replace empty values that lack colons with null?
+                    END_OF_FILE -> throw tokenStream.contextualDecodingException("Early EOF. Expected ':'")
+
+                    Token.COLON -> {
+                        /* COLON must appear at the same indentation level as EXPLICIT_MAPPING_KEY.
+                            If indentation differs, treat it as nested content and skip special processing.*/
+                        if (tokenStream.currentIndent != baseIndent) {
+                            flag = true
+                            continue
+                        }
+                        validateNextKeyValueDelimiter(descriptor, nextToken)
+                        break
+                    }
+
+                    else -> {
+                        if (nextToken == Token.STRING) {
+                            tokenStream.handleFailedToken(descriptor)
+                        }
+                        when {
+                            flag && tokenStream.currentIndent == baseIndent - 1 -> throw tokenStream.contextualDecodingException("The value must be specified on a separate line")
+                            tokenStream.currentIndent == baseIndent - 1/* in EXPLICIT_MAPPING_KEY's indent */ ->
+                                throw tokenStream.contextualDecodingException("Missing colon but found $nextToken, ${tokenStream.leadingSpace} -> ${tokenStream.currentIndent}")
+                            tokenStream.currentIndent <= baseIndent -> throw tokenStream.contextualDecodingException("Bad indent of elements in explicit key (expected > $baseIndent, found ${tokenStream.currentIndent})")
+                            else -> continue
+                        }
+                    }
+                }
+            }
+
+            // If the inner elements of the ComplexKey are valid, it's inner decoders' responsibility to throw the exception
+            tokenStream.ignoreIndex = tokenStream.cur /* tokenStream.cur should be at the indent of the unique COLON for the complex key */
+            // Note:
+            //  Modifying cur directly (instead of reuseToken) ensures correct parsing of nested elements, as token visibility alone can't determine if stopOnComma is needed.
+            //  This function should only handle ComplexKey parsing, leaving nested elements to the inner Decoder
+            tokenStream.cur = explicitSymbolIndex
+            isLatestKeyExplicit = true
+
+            index++
+            return index - 1
+        }
     }
+
 
 
     /**
@@ -439,6 +561,9 @@ internal class YamlDecoder(
                 }
 
                 Token.STRING -> {
+                    if (tokenStream.isLatestFailedAsToken) {
+                        throw contextualDecodingException("Illegal token $token")
+                    }
                     valueCache = tokenStream.strBuff
                     true
                 }
@@ -485,6 +610,9 @@ internal class YamlDecoder(
             return when (val token = tokenStream.nextToken()) {
                 END_OF_FILE -> throw contextualDecodingException("Early EOF. Expected '}'.")
                 Token.STRING -> {
+                    tokenStream.ifLatestFailedAs(Token.EXPLICIT_MAPPING_KEY) {
+                        throw tokenStream.contextualDecodingException("Expected whitespace after '?' but found $it")
+                    }
                     when (val next = tokenStream.nextToken()) {
                         Token.COLON -> {
                             tokenStream.reuseToken(tokenStream.strBuff!!)
@@ -501,6 +629,13 @@ internal class YamlDecoder(
                         else -> throw contextualDecodingException("Illegal token $token")
                     }
                     index++
+                }
+                Token.EXPLICIT_MAPPING_KEY -> {
+                    val keyStartIndex = tokenStream.cur
+                    decodeComplexKeyIndex()
+                    tokenStream.ignoreIndex = tokenStream.cur
+                    tokenStream.cur = keyStartIndex
+                    index.also { index = index + 1 }
                 }
 
                 Token.MAP_END -> READ_DONE
@@ -520,6 +655,21 @@ internal class YamlDecoder(
 
                 else -> throw contextualDecodingException("Illegal token $token")
             }
+        }
+
+        private fun decodeComplexKeyIndex() {
+            var innerMapCount = 0
+            while (true) {
+                when(tokenStream.nextToken()) {
+                    Token.MAP_BEGIN -> innerMapCount++
+                    Token.MAP_END -> innerMapCount--
+                    Token.COLON -> {
+                        if (innerMapCount == 0) return
+                    }
+                    else -> {}
+                }
+            }
+            throw contextualDecodingException("There must be a COLON between flow map key-value")
         }
     }
 
@@ -683,7 +833,6 @@ internal class YamlDecoder(
 
                     Token.MULTILINE_LIST_FLAG,
                     -> {
-                        handlePossibleNegativeValues(current)
                         return index++
                     }
 
@@ -700,7 +849,6 @@ internal class YamlDecoder(
 
                 Token.MULTILINE_LIST_FLAG,
                 -> {
-                    handlePossibleNegativeValues(current)
                     return index++
                 }
 
@@ -708,24 +856,6 @@ internal class YamlDecoder(
                     throw contextualDecodingException("Illegal token $current")
             }
             return index++
-        }
-
-        private fun handlePossibleNegativeValues(current: Token) {
-            if (tokenStream.isNextWhitespace()) {
-                tokenStream.reuseToken(tokenStream.readUnquotedString(true, '-'))
-                return
-            }
-
-            when (val next = tokenStream.nextToken() ?: throw contextualDecodingException("Unexpected end of text")) {
-                Token.STRING -> {
-                    tokenStream.reuseToken(next)
-                    tokenStream.strBuff = "-" + tokenStream.strBuff
-                }
-
-                else -> {
-                    tokenStream.reuseToken(current)
-                }
-            }
         }
     }
 
@@ -846,7 +976,7 @@ internal class YamlDecoder(
         when (descriptor.kind) {
             StructureKind.LIST -> {
                 return when (val token = tokenStream.nextToken(false)) {
-                    null -> throw contextualDecodingException("Early EOF")
+                    null -> yamlNullStringDecoder
                     Token.LIST_BEGIN -> {
                         //   tokenStream.reuseToken(token)
                         FlowSequenceDecoder()
@@ -884,10 +1014,15 @@ internal class YamlDecoder(
 
             StructureKind.MAP -> {
                 return when (val token = nextToken()) {
-                    END_OF_FILE -> throw contextualDecodingException("Early EOF")
+                    END_OF_FILE -> yamlNullStringDecoder
                     Token.MAP_BEGIN -> {
                         // tokenStream.reuseToken(token)
                         FlowMapDecoder()
+                    }
+
+                    Token.EXPLICIT_MAPPING_KEY, Token.COLON -> {
+                        tokenStream.reuseToken(token)
+                        BlockMapDecoder(tokenStream.currentIndent)
                     }
 
                     Token.STRING -> {
@@ -901,10 +1036,13 @@ internal class YamlDecoder(
 
             SerialKind.CONTEXTUAL -> {
                 return when (val token = nextToken()) {
-                    END_OF_FILE -> throw contextualDecodingException("Early EOF")
+                    END_OF_FILE -> yamlNullStringDecoder
                     Token.MAP_BEGIN -> {
                         // tokenStream.reuseToken(token)
                         FlowMapDecoder()
+                    }
+                    Token.EXPLICIT_MAPPING_KEY, Token.COLON  -> {
+                        BlockMapDecoder(tokenStream.currentIndent)
                     }
 
                     Token.STRING_NULL -> {

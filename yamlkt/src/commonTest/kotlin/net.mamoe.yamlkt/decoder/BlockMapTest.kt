@@ -4,6 +4,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.decodeFromString
 import net.mamoe.yamlkt.Yaml
 import net.mamoe.yamlkt.Yaml.Default
 import net.mamoe.yamlkt.toContentMap
@@ -180,6 +181,34 @@ t:
                         nullableMap:
                         nullableList: 
                     """.trimIndent()
+            )
+        )
+    }
+
+    //from https://github.com/Him188/yamlkt/issues/45
+    @Test
+    fun testComplexKey() {
+        assertEquals(
+            mapOf(
+                listOf(
+                    listOf("flow,item1", "flow,item2"),
+                    listOf(
+                        "block,item1",
+                        listOf("nested", "flow,item")
+                    ),
+                    mapOf("key1" to "value,1", "key2" to "value2")
+                ) to "ValueOfComplex"
+            ),
+            Yaml.decodeFromString<Map<List<Any>, String>>(
+                """
+                    ? 
+                      - [ "flow,item1", "flow,item2" ]
+                      -
+                          - "block,item1"
+                          - [ nested, "flow,item" ]
+                      - { key1: "value,1", key2: value2 }
+                    : "ValueOfComplex"
+                """.trimIndent()
             )
         )
     }
