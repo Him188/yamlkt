@@ -195,6 +195,12 @@ internal class TokenStream(
     // endregion
 
     /**
+     * A reused [Token.STRING] together with the quotation of the string it
+     * carries, so that reusing a string does not lose whether it was quoted.
+     */
+    private class ReusedString(@JvmField val value: String, @JvmField val quoted: Boolean)
+
+    /**
      * Tokens that should be used one more time
      */
     private val reuseTokenStack: Stack<Any> = Stack()
@@ -204,7 +210,9 @@ internal class TokenStream(
     }
 
     fun reuseToken(string: String) {
-        reuseTokenStack.add(string)
+        // Capture the current quotation so it can be restored when the string is
+        // reused; otherwise a reused quoted scalar is mistaken for unquoted.
+        reuseTokenStack.add(ReusedString(string, quoted))
     }
 
 
@@ -218,12 +226,20 @@ internal class TokenStream(
     fun nextToken(stopOnComma: Boolean): Token? {
         val reuse = reuseTokenStack.popOrNull()
         if (reuse != null) {
-            return if (reuse is String) {
-                // currentToken = Token.STRING
-                strBuff = reuse
-                Token.STRING
-            } else {
-                reuse as Token
+            return when (reuse) {
+                is ReusedString -> {
+                    // currentToken = Token.STRING
+                    strBuff = reuse.value
+                    quoted = reuse.quoted
+                    Token.STRING
+                }
+
+                is String -> {
+                    strBuff = reuse
+                    Token.STRING
+                }
+
+                else -> reuse as Token
             }
         }
 
