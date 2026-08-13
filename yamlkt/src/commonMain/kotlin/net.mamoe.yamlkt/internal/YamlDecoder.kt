@@ -923,6 +923,10 @@ internal class YamlDecoder(
                         val beforeRealIndent = tokenStream.currentIndent
                         val beforeIndent = tokenStream.currentIndent
                         val stringValue = tokenStream.strBuff!!
+                        // The look-ahead below reads the next token to detect an
+                        // inferred map, which overwrites `quoted`. Remember this
+                        // string's quotation so it can be restored (#77).
+                        val stringQuoted = tokenStream.quoted
 
                         return when (val next = nextToken()) { // coz we are detecting whether it is a yaml-like map
                             END_OF_FILE -> {
@@ -945,6 +949,7 @@ internal class YamlDecoder(
 
                                 tokenStream.reuseToken(tokenStream.strBuff!!)
                                 tokenStream.strBuff = stringValue
+                                tokenStream.quoted = stringQuoted
                                 yamlStringDecoder
                             }
 
